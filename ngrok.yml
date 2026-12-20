@@ -1,6 +1,0 @@
-version: "2"
-authtoken: "Your authtoken"
-tunnels:
-  webhook:
-    proto: http
-    addr: webhook-listener:8080

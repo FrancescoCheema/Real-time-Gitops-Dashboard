@@ -1,0 +1,10 @@
+# Environment values for the EKS deployment.
+# CI updates image.repository and image.tag on every merge to main; ArgoCD syncs the change.
+image:
+  repository: webhook-monitor
+  tag: latest
+
+replicaCount: 2
+
+webhookSecret:
+  existingSecret: webhook-secret

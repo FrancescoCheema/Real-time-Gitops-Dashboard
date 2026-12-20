@@ -1,0 +1,12 @@
+{{- if .Values.grafanaDashboard.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "webhook-monitor.fullname" . }}-dashboard
+  labels:
+    {{- include "webhook-monitor.labels" . | nindent 4 }}
+    grafana_dashboard: "1"
+data:
+  github-push-activity.json: |-
+    {{- .Files.Get "dashboards/github-push-activity.json" | nindent 4 }}
+{{- end }}

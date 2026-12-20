@@ -1,69 +1,106 @@
-from flask import Flask, request, jsonify
-from prometheus_client import Counter, generate_latest, CONTENT_TYPE_LATEST
-from dateutil import parser as date_parser
-import os
+import hashlib
+import hmac
 import logging
+import os
+
+from dateutil import parser as date_parser
+from flask import Flask, jsonify, request
+from prometheus_client import CONTENT_TYPE_LATEST, Counter, generate_latest
 
 app = Flask(__name__)
 
-# Prometheus counter
-push_counter = Counter('github_push_total', 'Total Github push events', ['author', 'branch'])
+push_counter = Counter(
+    "github_push_total", "Total GitHub push events", ["author", "branch"]
+)
+webhook_rejected = Counter(
+    "github_webhook_rejected_total", "Webhook requests rejected", ["reason"]
+)
 
-# Python logging
-logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(message)s')
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+log = logging.getLogger(__name__)
 
-# Webhook listener
-@app.route('/')
+
+def webhook_secret():
+    return os.environ.get("WEBHOOK_SECRET", "")
+
+
+def signature_valid(body: bytes, header: str | None) -> bool:
+    """Check GitHub's X-Hub-Signature-256 header. Skipped when no secret is set."""
+    secret = webhook_secret()
+    if not secret:
+        return True
+    if not header or not header.startswith("sha256="):
+        return False
+    expected = hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, header.removeprefix("sha256="))
+
+
+def branch_from_ref(ref: str) -> str:
+    """refs/heads/feature/login -> feature/login"""
+    return ref.removeprefix("refs/heads/").removeprefix("refs/tags/")
+
+
+@app.route("/")
 def index():
-    return "Webhook listener is running..", 200
+    return "Webhook listener is running.", 200
 
-@app.route('/metrics')
+
+@app.route("/healthz")
+def healthz():
+    return jsonify(status="ok"), 200
+
+
+@app.route("/metrics")
 def metrics():
-    return generate_latest(), 200, {'Content-Type': CONTENT_TYPE_LATEST}
+    return generate_latest(), 200, {"Content-Type": CONTENT_TYPE_LATEST}
 
 
-# Push test to verify Prometheus is scraping correctly
-
-@app.route('/test_push')
+@app.route("/test_push")
 def test_push():
+    if os.environ.get("ENABLE_TEST_ROUTE", "true").lower() != "true":
+        return jsonify(message="Not found"), 404
     push_counter.labels(author="test", branch="test-branch").inc()
     return "Test push counted!", 200
 
-# Monitor git push, by author, branch and timestamp
 
-@app.route('/webhook', methods=['POST'])
-def webhook(): 
+@app.route("/webhook", methods=["POST"])
+def webhook():
+    if not signature_valid(
+        request.get_data(), request.headers.get("X-Hub-Signature-256")
+    ):
+        webhook_rejected.labels(reason="bad_signature").inc()
+        return jsonify(message="Invalid signature"), 401
+
+    event_type = request.headers.get("X-GitHub-Event")
+    if event_type == "ping":
+        return jsonify(message="pong"), 200
+    if event_type != "push":
+        webhook_rejected.labels(reason="unsupported_event").inc()
+        return jsonify(message="Unsupported event type"), 400
+
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        webhook_rejected.labels(reason="bad_payload").inc()
+        return jsonify(message="Invalid JSON payload"), 400
+
     try:
-        payload = request.get_json(force=True)
-        logging.info(f"Received payload: {payload}")
+        author = payload["pusher"]["name"]
+        branch = branch_from_ref(payload["ref"])
+    except (KeyError, TypeError):
+        webhook_rejected.labels(reason="bad_payload").inc()
+        return jsonify(message="Missing pusher or ref"), 400
 
-        event_type = request.headers.get('X-GitHub-Event')
-        logging.info(f"GitHub event type: {event_type}")
+    # head_commit is null when a branch is deleted
+    head_commit = payload.get("head_commit") or {}
+    timestamp = head_commit.get("timestamp")
+    if timestamp:
+        timestamp = date_parser.parse(timestamp).isoformat()
 
-        if event_type == 'push':
-
-            author = payload['pusher']['name']
-            to_branch = payload['ref'].split('/')[-1]
-            timestamp = date_parser.parse(payload['head_commit']['timestamp'])
-
-            event_data = {
-                "type": "push",
-                "author": author,
-                "to_branch": to_branch,
-                "timestamp": timestamp
-            }
-            push_counter.labels(author=author, branch=to_branch).inc()
-
-            logging.info(f"Push received: {event_data}")
-            return jsonify({'message': 'Push received', 'data': event_data}), 200
-
-        return jsonify({'message': 'Unsupported event type'}), 400
-
-    except Exception as e:
-        logging.error(f'Error processing webhook: {str(e)}', exc_info=True)
-        return jsonify({'message': 'Error processing webhook'}), 500
+    push_counter.labels(author=author, branch=branch).inc()
+    event = {"type": "push", "author": author, "branch": branch, "timestamp": timestamp}
+    log.info("Push received: %s", event)
+    return jsonify(message="Push received", data=event), 200
 
 
-if __name__ == '__main__':
-    port = int(os.environ.get('PORT', 8080))
-    app.run(host='0.0.0.0', port=port)
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 8080)))

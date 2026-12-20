@@ -1,2 +1,14 @@
 venv/
+.venv/
 __pycache__/
+.pytest_cache/
+.ruff_cache/
+.env
+
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+!*.tfvars.example
+.terraform.lock.hcl.bak

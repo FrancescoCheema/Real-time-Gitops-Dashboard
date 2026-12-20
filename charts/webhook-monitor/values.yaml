@@ -1,0 +1,60 @@
+replicaCount: 2
+
+image:
+  # CI sets repository and tag in argocd/values/webhook-monitor.yaml.
+  repository: webhook-monitor
+  tag: latest
+  pullPolicy: IfNotPresent
+
+service:
+  type: ClusterIP
+  port: 80
+  targetPort: 8080
+
+# Name of an existing Secret with a WEBHOOK_SECRET key (GitHub webhook secret).
+# Leave empty to accept unsigned webhooks (local testing only).
+webhookSecret:
+  existingSecret: ""
+  key: WEBHOOK_SECRET
+
+enableTestRoute: false
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  host: ""
+  tls: []
+
+serviceMonitor:
+  enabled: true
+  interval: 15s
+  labels:
+    release: kube-prometheus-stack
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    memory: 128Mi
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: ["ALL"]
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+# ConfigMap picked up by the Grafana dashboard sidecar in kube-prometheus-stack.
+grafanaDashboard:
+  enabled: true
